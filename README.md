@@ -20,7 +20,7 @@ seven-asset basket is the tide:
   -1% the bot sells everything and holds cash; it only takes risk
   again when the median rises above +0.5%.
 - **Rotation**: while risk is on, hold the four strongest assets
-  (score = 0.6 × 12h return + 0.4 × 6h return) at about 22% each;
+  (score = 0.6 × 12h return + 0.4 × 6h return) at about 20% each;
   sell a holding whose score falls below -2%.
 - **Risk rails**: -5% stop versus cost basis checked every bar, a
   12% portfolio drawdown brake, a 6-bar cooldown after any sale, a

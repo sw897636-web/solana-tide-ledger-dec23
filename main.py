@@ -3,12 +3,12 @@
 Idea, in one breath: crypto assets move together, so the median 12-hour
 return of the whole basket is the tide. While the tide is out (median
 12h return below -1%) hold cash; when it comes back in (above +0.5%)
-hold the four strongest assets at about 22% each. A small equal probe
+hold the four strongest assets at about 20% each. A small equal probe
 (8% in every asset) on the first tradable bar means an uptrend that
 starts immediately is not missed while history is still short, and the
 regime switch exits that probe within hours if the market is falling.
 
-Round numbers only: 8% probe, 22% target, top 4, 6-hour decisions,
+Round numbers only: 8% probe, 20% target, top 4, 6-hour decisions,
 -1% / +0.5% regime band, -2% individual exit, -5% stop versus cost.
 No clock, no randomness, no network: the same bars always produce the
 same orders, byte for byte.
@@ -18,7 +18,7 @@ import json
 import sys
 
 PROBE_BPS = 800          # 8% of equity in each asset on the first bar
-TARGET_BPS = 2200        # 22% of equity per held asset (cap is 25%)
+TARGET_BPS = 2000        # 20% of equity per held asset (cap is 25%)
 TOP_K = 4                # strongest assets held while risk is on
 DECIDE_EVERY = 6         # bars between regime / rotation decisions
 REGIME_OFF = -0.01       # median 12h return below this: go to cash
@@ -71,8 +71,8 @@ class Bot:
     def score(self, symbol):
         return 0.6 * self.ret(symbol, 12) + 0.4 * self.ret(symbol, 6)
 
-    def median_regime(self):
-        vals = sorted(self.ret(s, 12) for s in self.symbols
+    def median_regime(self, bars=12):
+        vals = sorted(self.ret(s, bars) for s in self.symbols
                       if len(self.closes[s]) >= 2)
         if not vals:
             return 0.0
@@ -144,43 +144,56 @@ class Bot:
                     self.buy(orders, symbol, probe, budget)
             return orders
 
-        # Hard stop versus cost basis, checked every bar.
-        stopped = [s for s in self.symbols
-                   if s in self.positions
-                   and self.positions[s][1] > 0
-                   and self.value(s, self.positions[s][0])
-                   < self.positions[s][1] * (1.0 - STOP)]
-        if stopped:
-            for symbol in stopped:
+        # Hard stop versus cost basis, checked every bar. A stop never
+        # blocks the regime decision below: in a falling market the
+        # first stop and the tide going out arrive together, and
+        # exiting only the stopped name would leave the rest exposed.
+        sold = set()
+        for symbol in self.symbols:
+            held = self.positions.get(symbol)
+            if (held and held[1] > 0
+                    and self.value(symbol, held[0])
+                    < held[1] * (1.0 - STOP)):
                 self.sell_all(orders, symbol)
-            return orders
+                sold.add(symbol)
 
         # Portfolio brake: a deep drawdown sends everything to cash and
         # only a clearly positive tide lets risk back on.
         if self.equity < self.peak_equity * 0.88:
             self.risk_on = False
             for symbol in self.symbols:
-                self.sell_all(orders, symbol)
+                if symbol not in sold:
+                    self.sell_all(orders, symbol)
             return orders
 
-        if bar_no % DECIDE_EVERY != 0:
-            return orders
-
+        # The tide going out is checked every bar (exits are urgent);
+        # coming back in, and rotating, only on decision bars, so a
+        # one-bar bounce cannot drag the bot straight back into risk.
         tide = self.median_regime()
-        if self.risk_on and tide < REGIME_OFF:
+        # With under six bars of history the "12h" tide is really a
+        # one-bar move; do not let that noise cancel the probe.
+        if bar_no >= 6 and self.risk_on and tide < REGIME_OFF:
             self.risk_on = False
-        elif not self.risk_on and tide > REGIME_ON:
-            self.risk_on = True
-
         if not self.risk_on:
             for symbol in self.symbols:
-                self.sell_all(orders, symbol)
+                if symbol not in sold:
+                    self.sell_all(orders, symbol)
+            # Re-entry needs the shorter tide agreeing too: a 12h
+            # median still positive while the last 6h roll over is
+            # a fading bounce, not a new uptrend.
+            if (bar_no % DECIDE_EVERY != 0 or tide <= REGIME_ON
+                    or self.median_regime(6) <= 0):
+                return orders
+            self.risk_on = True
+        elif bar_no % DECIDE_EVERY != 0:
             return orders
 
         scores = {s: self.score(s) for s in self.symbols}
         for symbol in self.symbols:
-            if symbol in self.positions and scores[symbol] < EXIT_SCORE:
+            if (symbol in self.positions and symbol not in sold
+                    and scores[symbol] < EXIT_SCORE):
                 self.sell_all(orders, symbol)
+                sold.add(symbol)
 
         if bar_no >= LATE_BAR:
             return orders
